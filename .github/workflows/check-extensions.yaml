@@ -1,0 +1,23 @@
+name: Check Cloud SQL extensions
+
+on:
+  schedule:
+    - cron: '43 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report extension differences
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 --max-time 60 'https://docs.cloud.google.com/sql/docs/postgres/extensions?hl=en' \
+            -o "$RUNNER_TEMP/extensions.html"
+          python3 .github/check_extensions.py < "$RUNNER_TEMP/extensions.html" | tee -a "$GITHUB_STEP_SUMMARY"
