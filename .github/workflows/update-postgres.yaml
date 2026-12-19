@@ -1,0 +1,63 @@
+name: Check Cloud SQL PostgreSQL releases
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+concurrency: cloud-sql-updates
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check Google's published PostgreSQL versions
+        run: |
+          curl -fsSL --retry 3 --max-time 60 'https://docs.cloud.google.com/sql/docs/postgres/db-versions?hl=en' -o "$RUNNER_TEMP/versions.html"
+          python3 .github/update_postgres.py < "$RUNNER_TEMP/versions.html"
+      - name: Open or refresh the patch update PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch=deps/cloud-sql-postgres
+          title="Update PostgreSQL patch versions for Cloud SQL"
+          git add -- versions.txt Dockerfile
+          if git diff --cached --quiet; then
+            echo "PostgreSQL pins are current."
+            exit 0
+          fi
+
+          # Only replace our own generated commit, and only if the branch hasn't moved.
+          previous=$(git rev-parse --verify --quiet "refs/remotes/origin/$branch" || true)
+          bot="41898282+github-actions[bot]@users.noreply.github.com"
+          if [[ -n "$previous" && "$(git log -1 --format=%ce "$previous")" != "$bot" ]]; then
+            echo "::error::Unexpected commit on $branch. Review it before retrying."
+            exit 1
+          fi
+          if [[ -z "$previous" ]] || ! git diff --cached --quiet "$previous" -- versions.txt Dockerfile; then
+            git -c user.name='github-actions[bot]' -c user.email="$bot" commit -m "$title"
+            gh auth setup-git
+            git push --force-with-lease="refs/heads/$branch:$previous" origin "HEAD:refs/heads/$branch"
+          fi
+
+          # A previous run may have pushed successfully but failed to open the PR.
+          pr=$(gh pr list --base main --head "$branch" --json number --jq '.[0].number // empty')
+          if [[ -z "$pr" ]]; then
+            gh pr create --base main --head "$branch" --title "$title" --body-file - <<'BODY'
+          Advances existing PostgreSQL majors to newer releases in the
+          [Cloud SQL version table](https://docs.cloud.google.com/sql/docs/postgres/db-versions).
+          Extension versions stay pinned.
+
+          Approve the image workflow if prompted and check both architectures before merging.
+          Merging triggers a fresh build, smoke tests and publication to GHCR.
+          BODY
+          fi

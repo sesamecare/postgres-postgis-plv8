@@ -1,0 +1,112 @@
+name: Build and publish one PostgreSQL major
+
+on:
+  workflow_call:
+    inputs:
+      pg:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  PG: ${{ inputs.pg }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: POSTGRES_VERSION=${{ inputs.pg }}
+          platforms: linux/${{ matrix.arch }}
+          cache-from: type=gha,scope=v8-${{ matrix.arch }}
+          tags: ${{ env.IMAGE }}:${{ inputs.pg }}-${{ matrix.arch }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=docker,dest=/tmp/${{ matrix.arch }}.tar
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Test fresh initialization and same-major upgrade
+        shell: bash
+        run: |
+          docker load -i /tmp/${{ matrix.arch }}.tar
+          image="$IMAGE:${{ inputs.pg }}-${{ matrix.arch }}"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/${{ matrix.arch }}"
+          bash smoke-test.sh "$image" "$PG"
+          bash .github/test-upgrade.sh "$image" "$PG" "${{ matrix.arch }}"
+          # Ignore rebuild timestamps while detecting package and image input changes.
+          {
+            sha256sum Dockerfile build-extensions.sh checksums.sha256
+            docker run --rm --entrypoint dpkg-query "$image" -W | LC_ALL=C sort
+          } | sha256sum | cut -d' ' -f1 > /tmp/${{ matrix.arch }}.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: postgres-${{ inputs.pg }}-${{ matrix.arch }}
+          overwrite: true
+          path: |
+            /tmp/${{ matrix.arch }}.tar
+            /tmp/${{ matrix.arch }}.sha256
+          compression-level: 1
+          retention-days: 1
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    permissions:
+      packages: write
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: postgres-${{ inputs.pg }}-*
+          merge-multiple: true
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested images and multi-platform tags
+        shell: bash
+        run: |
+          test -s amd64.sha256
+          test -s arm64.sha256
+          for arch in amd64 arm64; do
+            docker load -i "$arch.tar"
+            docker push "$IMAGE:$PG-$arch"
+          done
+          major=${PG%%.*}
+          docker buildx imagetools create --metadata-file manifest.json -t "$IMAGE:$PG" \
+            "$IMAGE:$PG-amd64" "$IMAGE:$PG-arm64"
+          digest=$(jq -er '."containerimage.descriptor".digest' manifest.json)
+          docker buildx imagetools inspect --raw "$IMAGE@$digest" |
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
+          # Promote only the verified index to the rolling major and compatibility tags.
+          tags=(-t "$IMAGE:$major")
+          if [[ $major == 16 ]]; then tags+=(-t "$IMAGE:main"); fi
+          docker buildx imagetools create "${tags[@]}" "$IMAGE@$digest"
+          fingerprint=$(cat amd64.sha256 arm64.sha256 | sha256sum | cut -d' ' -f1)
+          jq -n --arg digest "$digest" --arg fingerprint "$fingerprint" \
+            '{digest: $digest, fingerprint: $fingerprint}' > "$PG.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-${{ inputs.pg }}
+          path: ${{ inputs.pg }}.json
+          overwrite: true
+          retention-days: 7
