@@ -15,13 +15,20 @@ concurrency:
   group: postgres-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
 jobs:
   # Compile V8 once per architecture, even on a cold cache.
   v8:
+    permissions:
+      contents: read
+      packages: write
     strategy:
       matrix:
         arch: [amd64, arm64]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
     outputs:
       versions: ${{ steps.matrix.outputs.versions }}
     steps:
@@ -36,13 +43,29 @@ jobs:
           versions=$(awk '/^[0-9]/ {print $1}' versions.txt | jq -Rsc 'split("\n") | map(select(length > 0))')
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # main keeps the cache in GHCR, which every ref can read and which never expires.
+      # Other refs can't write there, so they hand V8 to their image builds through
+      # the ref-scoped Actions cache.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: v8
+          # Image builds must pass the same JOBS, or they miss this cache.
+          build-args: JOBS=4
           outputs: type=cacheonly
-          cache-from: type=gha,scope=v8-${{ matrix.arch }}
-          cache-to: type=gha,scope=v8-${{ matrix.arch }},mode=max
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:buildcache-v8-${{ matrix.arch }}
+            type=gha,scope=v8-${{ matrix.arch }}
+          cache-to: >-
+            ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+            && format('type=registry,ref={0}:buildcache-v8-{1},mode=max', env.IMAGE, matrix.arch)
+            || format('type=gha,scope=v8-{0},mode=max', matrix.arch) }}
 
   images:
     needs: v8
