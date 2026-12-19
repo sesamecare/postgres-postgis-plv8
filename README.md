@@ -85,7 +85,9 @@ CONTAINER_RUNTIME=container bash smoke-test.sh "pg-local:$major" "$pg"
 
 The first build compiles V8 11.5. Reuse the builder cache across majors.
 `--build-arg JOBS=2` controls compilation parallelism. Reduce it to 1 if
-memory is limited. The smoke test starts a fresh database with all Linux
+memory is limited. Changing it recompiles V8. CI builds with `JOBS=4` and
+keeps the compiled V8 in the `buildcache-v8-amd64` and `buildcache-v8-arm64`
+tags, which are build caches and not runnable images. The smoke test starts a fresh database with all Linux
 capabilities dropped, checks the OS user and server process, and exercises
 all three extensions over TCP.
 

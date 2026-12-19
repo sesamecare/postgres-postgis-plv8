@@ -7,3 +7,8 @@ updates:
     groups:
       github-actions:
         patterns: ['*']
+  # Each bump of the V8 builder base recompiles V8 on both architectures.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly

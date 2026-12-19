@@ -8,6 +8,7 @@ on:
 concurrency: cloud-sql-updates
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -16,7 +17,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -47,6 +48,8 @@ jobs:
             git -c user.name='github-actions[bot]' -c user.email="$bot" commit -m "$title"
             gh auth setup-git
             git push --force-with-lease="refs/heads/$branch:$previous" origin "HEAD:refs/heads/$branch"
+            # Pushes and PRs made with GITHUB_TOKEN don't start workflows. A dispatch does.
+            gh workflow run docker.yaml --ref "$branch"
           fi
 
           # A previous run may have pushed successfully but failed to open the PR.
@@ -57,7 +60,8 @@ jobs:
           [Cloud SQL version table](https://docs.cloud.google.com/sql/docs/postgres/db-versions).
           Extension versions stay pinned.
 
-          Approve the image workflow if prompted and check both architectures before merging.
+          The image workflow runs on this branch after each update. Check both
+          architectures before merging.
           Merging triggers a fresh build, smoke tests and publication to GHCR.
           BODY
           fi

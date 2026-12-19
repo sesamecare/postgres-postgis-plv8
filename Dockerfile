@@ -3,7 +3,8 @@ ARG POSTGRES_VERSION=16.15
 FROM postgres:${POSTGRES_VERSION}-bookworm AS base
 
 # PLV8 3.2.3's v8-cmake submodule. Share this expensive build across PG majors.
-FROM debian:bookworm-slim AS v8
+# The digest pin keeps the V8 cache valid when Debian republishes the tag.
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS v8
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential cmake python3 python3-jinja2 \
     && rm -rf /var/lib/apt/lists/*
